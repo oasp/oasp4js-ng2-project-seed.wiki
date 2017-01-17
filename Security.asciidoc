@@ -93,7 +93,7 @@ export class CsrfToken {
 }
 ----
 
-Finally our wrapper over is to be configured for use by the dependency injection (DI) injector:
+Finally our wrapper is to be configured for use by the dependency injection (DI) injector:
 
 [source,javascript]
 ----
