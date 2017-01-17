@@ -1,1 +1,119 @@
-Web applications based on the https://github.com/oasp/oasp4js-ng2-project-seed[oasp4js Angular Project Seed] and the https://github.com/oasp/oasp4j[oasp4j] backend address common https://www.owasp.org/[OWASP] security threats. For details please refer to the https://github.com/oasp/oasp4j/wiki/guide-security[oasp4j security guide on wiki]. However, it mentions the client in the context of a few security issues which this client security guide addresses.
+== Client Security Guide
+Web applications based on the https://github.com/oasp/oasp4js-ng2-project-seed[oasp4js Angular Project Seed]
+and the https://github.com/oasp/oasp4j[oasp4j backend] address common https://www.owasp.org/[OWASP] security threats.
+For details please refer to the https://github.com/oasp/oasp4j/wiki/guide-security[oasp4j security guide].
+It describes how security issues are addressed in the backend and in the frontend part. This client security guide
+focuses on those security risks which has to be addressed in the client. In most cases they are handled by the Angular
+framework itself. A *must read* in the context of client security is
+the https://angular.io/docs/ts/latest/guide/security.html[Angular Documentation on Security].
+
+=== Cross Site Scripting (XSS)
+https://www.owasp.org/index.php/Top_10_2013-A3-Cross-Site_Scripting_(XSS)[A3 XSS] on the client side is addressed by the Angular framework as described in the https://angular.io/docs/ts/latest/guide/security.html#!#xss[Angular Documentation].
+Please follow the guidelines.
+
+=== Cross Site Request Forgery (CSRF)
+Angular also addresses https://www.owasp.org/index.php/Top_10_2013-A8-Cross-Site_Request_Forgery_(CSRF)[A8 CSRF].
+However, the out-of-the-box solutions described in the https://angular.io/docs/ts/latest/guide/security.html#!#xsrf[Angular Security Documentation]
+can not be used with the https://github.com/oasp/oasp4j[oasp4j backend] as it provides the CSRF token as a REST Service and not as a
+cookie - which is how Angular expects the token from the server. Moreover, even a custom implementation of the `XSRFStrategy`
+would not work because the `XSRFStrategy.configureRequest(req: Request)` method assumes the token
+is known while calling the method what is not the case when calling a REST Service asynchronously.
+This is why a more sophisticated solution has to be provided.
+
+oasp4js currently recommends to create a wrapper around the Angular's `Http` Service to intercept
+all HTTP requests and to add the CSRF token to the HTTP requests which require it (e.g. all `POST`,
+`PUT` and `DELETE` requests):
+
+[source,javascript]
+----
+import {
+  Http, ConnectionBackend, RequestOptions, Request, RequestOptionsArgs, Response,
+  RequestMethod, Headers
+} from '@angular/http';
+import {Injectable} from '@angular/core';
+import {Observable} from 'rxjs/Rx';
+import 'rxjs/add/operator/flatMap';
+
+@Injectable()
+export class Oasp4jsHttp extends Http {
+  constructor(private csrfTokenProvider: CsrfTokenProvider, protected _backend: ConnectionBackend, protected _defaultOptions: RequestOptions) {
+    super(_backend, _defaultOptions);
+  }
+
+  request(url: string|Request, options?: RequestOptionsArgs): Observable<Response> {
+    if (Oasp4jsHttp.isCsrfTokenAware(url)) {
+      this.csrfTokenProvider.getCsrfToken()
+        .flatMap((csrfToken: CsrfToken) => {
+          let currentOptions: RequestOptionsArgs = options || new RequestOptions({});
+          let headers: Headers = currentOptions.headers || new Headers();
+          headers.set(csrfToken.httpHeaderName, csrfToken.token);
+          return super.request(url, options);
+        });
+    } else {
+      return super.request(url, options);
+    }
+  }
+
+  private static isCsrfTokenAware(url: string|Request) {
+    return url && url instanceof Request && // strings are GET requests
+      (url.method === RequestMethod.Post || url.method === RequestMethod.Put || url.method === RequestMethod.Delete);
+  }
+}
+----
+
+The `CsrfTokenProvider` class should provide the CSRF token getting it from the server
+asynchronously:
+
+[source,javascript]
+----
+@Injectable()
+export class CsrfTokenProvider {
+  getCsrfToken(): Observable<CsrfToken> {
+    // get the token from the server here, this is just for testing:
+    return Observable.of(new CsrfToken('CSRF-TOKEN', 'abc98a92-488f-43cc-aa6b-126f94c7e320'));
+  }
+}
+
+export class CsrfToken {
+  private _httpHeaderName: string;
+  private _token: string;
+
+  constructor(httpHeaderName: string, token: string) {
+    this._httpHeaderName = httpHeaderName;
+    this._token = token;
+  }
+
+  get httpHeaderName(): string {
+    return this._httpHeaderName;
+  }
+
+  get token(): string {
+    return this._token;
+  }
+}
+----
+
+Finally our wrapper over is to be configured for use by the dependency injection (DI) injector:
+
+[source,javascript]
+----
+import {BrowserModule} from '@angular/platform-browser';
+import {AppComponent} from './app.component';
+import {XHRBackend, RequestOptions, Http, HttpModule} from '@angular/http';
+import {Oasp4jsHttp, CsrfTokenProvider} from './oasp4js-http.service';
+
+function httpClientFactory(csrfTokenProvider: CsrfTokenProvider, xhrBackend: XHRBackend, requestOptions: RequestOptions): Http {
+  return new Oasp4jsHttp(csrfTokenProvider, xhrBackend, requestOptions);
+}
+
+@NgModule({
+  imports: [BrowserModule, HttpModule],
+  declarations: [AppComponent],
+  bootstrap: [AppComponent],
+  providers: [
+    {provide: Http, useFactory: httpClientFactory, deps: [XHRBackend, RequestOptions]}
+  ]
+})
+export class AppModule {
+}
+----
